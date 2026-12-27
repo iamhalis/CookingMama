@@ -5,6 +5,7 @@
 (() => {
   const COOKBOOK_KEY = "cooking_quiz_cookbook_v1";
   const CUSTOM_Q_KEY = "cooking_quiz_custom_questions_v1";
+  const FIREBASE_QUESTIONS_URL = "https://cookinghaha-a7e1f-default-rtdb.asia-southeast1.firebasedatabase.app/questions.json";
   const DEFAULT_QUESTIONS = JSON.parse(JSON.stringify(window.QUESTIONS_DATA));
 
   // ==================== STATE ====================
@@ -122,9 +123,40 @@
     return JSON.parse(JSON.stringify(DEFAULT_QUESTIONS));
   }
 
-  function saveCustomQuestions(allQuestions) {
+  async function fetchQuestionsFromCloud() {
+    try {
+      const res = await fetch(FIREBASE_QUESTIONS_URL, { cache: "no-store" });
+      if (!res.ok) return;
+      const cloudData = await res.json();
+      if (cloudData && typeof cloudData === "object") {
+        const merged = { ...JSON.parse(JSON.stringify(DEFAULT_QUESTIONS)), ...cloudData };
+        state.questions = merged;
+        localStorage.setItem(CUSTOM_Q_KEY, JSON.stringify(merged));
+        if (!dom.modalEditor.classList.contains("hidden") && dom.editorDishSelect.value) {
+          renderEditorList(dom.editorDishSelect.value);
+        }
+      }
+    } catch {
+      // Offline or blocked: keep local/default questions silently
+    }
+  }
+
+  async function saveCustomQuestions(allQuestions) {
     localStorage.setItem(CUSTOM_Q_KEY, JSON.stringify(allQuestions));
     state.questions = allQuestions;
+    try {
+      const res = await fetch(FIREBASE_QUESTIONS_URL, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(allQuestions)
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err };
+    }
   }
 
   // ==================== SOUND UI SYNC ====================
@@ -566,13 +598,14 @@
     ).join("");
     renderEditorList(dom.editorDishSelect.value);
     dom.modalEditor.classList.remove("hidden");
+    fetchQuestionsFromCloud();
   }
 
   dom.editorDishSelect.addEventListener("change", () => {
     renderEditorList(dom.editorDishSelect.value);
   });
 
-  dom.btnEditorSave.addEventListener("click", () => {
+  dom.btnEditorSave.addEventListener("click", async () => {
     const dishId = dom.editorDishSelect.value;
     const baseList = state.questions[dishId] || DEFAULT_QUESTIONS[dishId];
     const updated = [];
@@ -592,21 +625,46 @@
       });
     });
 
+    const originalLabel = dom.btnEditorSave.textContent;
+    dom.btnEditorSave.disabled = true;
+    dom.btnEditorSave.textContent = "⏳ Đang đồng bộ...";
+
     const nextAll = { ...state.questions, [dishId]: updated };
-    saveCustomQuestions(nextAll);
-    window.AudioEngine.playCorrect();
-    dom.modalEditor.classList.add("hidden");
+    const result = await saveCustomQuestions(nextAll);
+
+    dom.btnEditorSave.disabled = false;
+    dom.btnEditorSave.textContent = originalLabel;
+
+    if (result.ok) {
+      window.AudioEngine.playCorrect();
+      dom.modalEditor.classList.add("hidden");
+      alert("✅ Đã lưu và đồng bộ bộ câu hỏi cho tất cả mọi người!");
+    } else {
+      window.AudioEngine.playWrong?.();
+      alert("⚠️ Đã lưu tạm trên máy này, nhưng chưa đồng bộ được lên Firebase (kiểm tra mạng hoặc Quy tắc trên Firebase).");
+    }
   });
 
-  dom.btnEditorReset.addEventListener("click", () => {
+  dom.btnEditorReset.addEventListener("click", async () => {
     const dishId = dom.editorDishSelect.value;
     const nextAll = {
       ...state.questions,
       [dishId]: JSON.parse(JSON.stringify(DEFAULT_QUESTIONS[dishId]))
     };
-    saveCustomQuestions(nextAll);
+    const originalLabel = dom.btnEditorReset.textContent;
+    dom.btnEditorReset.disabled = true;
+    dom.btnEditorReset.textContent = "⏳ Đang khôi phục...";
+
+    const result = await saveCustomQuestions(nextAll);
     renderEditorList(dishId);
+
+    dom.btnEditorReset.disabled = false;
+    dom.btnEditorReset.textContent = originalLabel;
     window.AudioEngine.playClick();
+
+    if (!result.ok) {
+      alert("⚠️ Đã khôi phục tạm trên máy này, nhưng chưa đồng bộ được lên Firebase.");
+    }
   });
 
   // ==================== GLOBAL LISTENERS ====================
@@ -648,4 +706,5 @@
   state.questions = loadQuestions();
   syncSoundUI();
   renderMenu();
+  fetchQuestionsFromCloud();
 })();
